@@ -1,0 +1,47 @@
+name: Quality Android (reusable)
+
+# Quality gate de projetos Android/Gradle (Kotlin). Roda testes unitários e o
+# build debug sem daemon, em ambiente sem IDE.
+
+on:
+  workflow_call:
+    inputs:
+      java-version:
+        type: string
+        default: "17"
+      java-distribution:
+        type: string
+        default: temurin
+      working-directory:
+        description: "Subpasta do módulo Gradle (monorepo). '.' = raiz"
+        type: string
+        default: "."
+      gradle-tasks:
+        description: "Tasks do Gradle a executar"
+        type: string
+        default: "test assembleDebug"
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: ${{ inputs.java-distribution }}
+          java-version: ${{ inputs.java-version }}
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Tornar o gradlew executável
+        run: chmod +x gradlew
+
+      - name: Gradle
+        env:
+          TASKS: ${{ inputs.gradle-tasks }}
+        run: ./gradlew --no-daemon $TASKS

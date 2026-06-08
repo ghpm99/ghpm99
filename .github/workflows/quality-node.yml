@@ -1,0 +1,105 @@
+name: Quality Node (reusable)
+
+# Quality gate de projetos Node/React/Next, parametrizável.
+# Cada comando é opcional: string vazia = passo pulado. Assim o mesmo workflow
+# atende projetos com scripts de nome diferente (format:check vs format, etc.).
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        type: string
+        default: "20.x"
+      package-manager:
+        description: "yarn | npm | pnpm"
+        type: string
+        default: yarn
+      working-directory:
+        description: "Subpasta do projeto (monorepo). '.' = raiz"
+        type: string
+        default: "."
+      install-command:
+        description: "Vazio = derivado do package-manager (yarn --frozen-lockfile / npm ci / pnpm i --frozen-lockfile)"
+        type: string
+        default: ""
+      format-command:
+        type: string
+        default: ""
+      lint-command:
+        type: string
+        default: ""
+      typecheck-command:
+        type: string
+        default: ""
+      test-command:
+        type: string
+        default: ""
+      build-command:
+        type: string
+        default: ""
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: ${{ inputs.package-manager }}
+          cache-dependency-path: ${{ inputs.working-directory }}/${{ inputs.package-manager == 'npm' && 'package-lock.json' || inputs.package-manager == 'pnpm' && 'pnpm-lock.yaml' || 'yarn.lock' }}
+
+      - name: Instalar dependências
+        env:
+          PM: ${{ inputs.package-manager }}
+          INSTALL: ${{ inputs.install-command }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INSTALL" ]; then
+            eval "$INSTALL"
+          else
+            case "$PM" in
+              yarn) yarn install --frozen-lockfile ;;
+              npm)  npm ci ;;
+              pnpm) corepack enable && pnpm install --frozen-lockfile ;;
+              *) echo "package-manager inválido: $PM" >&2; exit 1 ;;
+            esac
+          fi
+
+      - name: Formatação
+        if: inputs.format-command != ''
+        env:
+          CMD: ${{ inputs.format-command }}
+        run: eval "$CMD"
+
+      - name: Lint
+        if: inputs.lint-command != ''
+        env:
+          CMD: ${{ inputs.lint-command }}
+        run: eval "$CMD"
+
+      - name: Type check
+        if: inputs.typecheck-command != ''
+        env:
+          CMD: ${{ inputs.typecheck-command }}
+        run: eval "$CMD"
+
+      - name: Testes
+        if: inputs.test-command != ''
+        env:
+          CMD: ${{ inputs.test-command }}
+        run: eval "$CMD"
+
+      - name: Build
+        if: inputs.build-command != ''
+        env:
+          CMD: ${{ inputs.build-command }}
+        run: eval "$CMD"

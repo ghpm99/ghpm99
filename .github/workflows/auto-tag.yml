@@ -1,0 +1,244 @@
+name: Auto Tag (reusable)
+
+# Bala de prata de versionamento, agnóstica de linguagem (só depende de git).
+# Calcula a próxima versão a partir dos Conventional Commits desde a última tag,
+# cria a tag anotada e (opcionalmente) publica a GitHub Release com notas
+# agrupadas e os artefatos que a pipeline gerou.
+#
+# Bump:
+#   - `tipo!:` no assunto OU `BREAKING CHANGE:` no corpo -> major  (GRANDE)
+#   - `feat:`                                            -> minor  (PEQUENA)
+#   - fix/refactor/perf/docs/test/build/chore/...        -> patch  (CORREÇÃO)
+#   - nenhum commit convencional                         -> sem release
+#
+# Esquemas:
+#   - calver4: vAA.GRANDE.PEQUENA.CORREÇÃO (AA = ano com 2 dígitos; virada de ano
+#              reseta GRANDE/PEQUENA/CORREÇÃO). Primeira tag: vAA.0.0.0.
+#   - semver:  vMAJOR.MINOR.PATCH. Primeira tag: v0.1.0.
+
+on:
+  workflow_call:
+    inputs:
+      version-scheme:
+        description: "calver4 (vAA.GRANDE.PEQUENA.CORREÇÃO) | semver (vMAJOR.MINOR.PATCH)"
+        type: string
+        default: calver4
+      create-release:
+        description: "Cria a GitHub Release com notas agrupadas"
+        type: boolean
+        default: true
+      dry-run:
+        description: "Só calcula e mostra a próxima versão no summary; não cria tag nem release"
+        type: boolean
+        default: false
+      artifacts:
+        description: "Glob de arquivos a anexar na release (vazio = nenhum)"
+        type: string
+        default: ""
+      artifact-name:
+        description: "Nome do artifact (actions/upload-artifact) a baixar para ./_artifacts antes da release"
+        type: string
+        default: ""
+    outputs:
+      released:
+        description: "true se uma nova tag foi criada"
+        value: ${{ jobs.tag.outputs.released }}
+      tag:
+        description: "tag criada (vazio se nenhuma)"
+        value: ${{ jobs.tag.outputs.tag }}
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      released: ${{ steps.compute.outputs.released }}
+      tag: ${{ steps.compute.outputs.tag }}
+    steps:
+      - name: Checkout (histórico completo + tags)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Calcular próxima versão
+        id: compute
+        shell: bash
+        env:
+          SCHEME: ${{ inputs.version-scheme }}
+        run: |
+          set -euo pipefail
+
+          case "$SCHEME" in
+            calver4)
+              GLOB='v[0-9]*.[0-9]*.[0-9]*.[0-9]*'
+              SEG_RE='^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'
+              ;;
+            semver)
+              GLOB='v[0-9]*.[0-9]*.[0-9]*'
+              SEG_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
+              ;;
+            *)
+              echo "version-scheme inválido: '$SCHEME' (use calver4 ou semver)" >&2
+              exit 1
+              ;;
+          esac
+
+          LAST_TAG="$(git tag --list "$GLOB" --sort=-version:refname | head -n1 || true)"
+          echo "last_tag=${LAST_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Última tag: ${LAST_TAG:-<nenhuma>}"
+
+          if git tag --points-at HEAD | grep -Eq "$SEG_RE"; then
+            echo "HEAD já possui uma tag $SCHEME. Nada a fazer."
+            echo "released=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          RANGE="HEAD"
+          [ -n "$LAST_TAG" ] && RANGE="${LAST_TAG}..HEAD"
+
+          # Classifica os commits; o maior bump vence (3=major, 2=minor, 1=patch).
+          CUR=0
+          while IFS= read -r -d '' entry; do
+            subject="${entry%%$'\n'*}"
+            body="${entry#*$'\n'}"
+            this=0
+            if printf '%s' "$body" | grep -q 'BREAKING CHANGE:'; then
+              this=3
+            elif printf '%s' "$subject" | grep -Eq '^[a-z]+(\([^)]+\))?!:'; then
+              this=3
+            elif printf '%s' "$subject" | grep -Eq '^feat(\([^)]+\))?:'; then
+              this=2
+            elif printf '%s' "$subject" | grep -Eq '^(fix|refactor|perf|docs|test|build|chore|style|ci|revert)(\([^)]+\))?:'; then
+              this=1
+            fi
+            [ "$this" -gt "$CUR" ] && CUR="$this"
+          done < <(git log "$RANGE" --format='%s%n%b%x00')
+
+          if [ "$CUR" -eq 0 ]; then
+            echo "Nenhum commit convencional desde ${LAST_TAG:-o início}. Sem release."
+            echo "released=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          case "$CUR" in
+            3) BUMP=major ;;
+            2) BUMP=minor ;;
+            1) BUMP=patch ;;
+          esac
+          echo "Bump: $BUMP"
+
+          if [ "$SCHEME" = "calver4" ]; then
+            YY="$(date +%y)"
+            if [ -z "$LAST_TAG" ]; then
+              NEXT="v${YY}.0.0.0"
+            else
+              v="${LAST_TAG#v}"
+              A="${v%%.*}"; v="${v#*.}"
+              B="${v%%.*}"; v="${v#*.}"
+              C="${v%%.*}"; D="${v#*.}"
+              if [ "$YY" -gt "$A" ]; then
+                NEXT="v${YY}.0.0.0"
+              else
+                case "$BUMP" in
+                  major) B=$((B + 1)); C=0; D=0 ;;
+                  minor) C=$((C + 1)); D=0 ;;
+                  patch) D=$((D + 1)) ;;
+                esac
+                NEXT="v${A}.${B}.${C}.${D}"
+              fi
+            fi
+          else
+            if [ -z "$LAST_TAG" ]; then
+              NEXT="v0.1.0"
+            else
+              v="${LAST_TAG#v}"
+              A="${v%%.*}"; v="${v#*.}"
+              B="${v%%.*}"; C="${v#*.}"
+              case "$BUMP" in
+                major) A=$((A + 1)); B=0; C=0 ;;
+                minor) B=$((B + 1)); C=0 ;;
+                patch) C=$((C + 1)) ;;
+              esac
+              NEXT="v${A}.${B}.${C}"
+            fi
+          fi
+
+          echo "Próxima tag: $NEXT"
+          {
+            echo "released=true"
+            echo "tag=${NEXT}"
+            echo "bump=${BUMP}"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Auto Tag"
+            echo "- Esquema: \`$SCHEME\`"
+            echo "- Última tag: \`${LAST_TAG:-<nenhuma>}\`"
+            echo "- Bump: \`$BUMP\`"
+            echo "- Próxima tag: \`$NEXT\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Criar e empurrar a tag
+        if: steps.compute.outputs.released == 'true' && inputs.dry-run == false
+        shell: bash
+        env:
+          NEXT_TAG: ${{ steps.compute.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$NEXT_TAG" -m "Release $NEXT_TAG"
+          git push origin "$NEXT_TAG"
+
+      - name: Baixar artifacts da pipeline
+        if: steps.compute.outputs.released == 'true' && inputs.dry-run == false && inputs.create-release && inputs.artifact-name != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ./_artifacts
+
+      - name: Gerar notas da release
+        if: steps.compute.outputs.released == 'true' && inputs.dry-run == false && inputs.create-release
+        shell: bash
+        env:
+          NEXT_TAG: ${{ steps.compute.outputs.tag }}
+          LAST_TAG: ${{ steps.compute.outputs.last_tag }}
+        run: |
+          set -euo pipefail
+          RANGE="HEAD"
+          [ -n "$LAST_TAG" ] && RANGE="${LAST_TAG}..HEAD"
+          NOTES="$RUNNER_TEMP/notes.md"
+
+          section () {
+            local title="$1" regex="$2" body
+            body="$(git log "$RANGE" --format='%s|%h' \
+              | awk -F'|' -v re="$regex" '$1 ~ re {printf "- %s (%s)\n", $1, $2}')"
+            if [ -n "$body" ]; then
+              printf '### %s\n\n%s\n\n' "$title" "$body" >> "$NOTES"
+            fi
+          }
+
+          {
+            echo "## $NEXT_TAG ($(date +%F))"
+            echo
+          } > "$NOTES"
+          section "Breaking Changes" '^[a-z]+(\([^)]+\))?!:'
+          section "Features"         '^feat(\([^)]+\))?:'
+          section "Fixes"            '^fix(\([^)]+\))?:'
+          section "Manutenção"       '^(refactor|perf|docs|test|build|chore|style|ci|revert)(\([^)]+\))?:'
+
+          if [ "$(wc -l < "$NOTES")" -le 2 ]; then
+            echo "Release $NEXT_TAG" >> "$NOTES"
+          fi
+
+      - name: Criar GitHub Release
+        if: steps.compute.outputs.released == 'true' && inputs.dry-run == false && inputs.create-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.compute.outputs.tag }}
+          name: ${{ steps.compute.outputs.tag }}
+          body_path: ${{ runner.temp }}/notes.md
+          files: ${{ inputs.artifacts }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
