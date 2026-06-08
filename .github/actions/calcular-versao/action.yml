@@ -1,0 +1,146 @@
+name: Calcular próxima versão
+description: >-
+  Calcula a próxima versão (calver4 ou semver) a partir dos Conventional Commits
+  desde a última tag. NÃO cria tag nem release — só calcula e exporta outputs.
+  O caller DEVE fazer checkout com fetch-depth: 0 (histórico completo + tags)
+  antes de chamar esta action.
+
+inputs:
+  version-scheme:
+    description: "calver4 (vAA.GRANDE.PEQUENA.CORREÇÃO) | semver (vMAJOR.MINOR.PATCH)"
+    required: false
+    default: calver4
+
+outputs:
+  released:
+    description: "true se há commit convencional desde a última tag (gera nova versão)"
+    value: ${{ steps.compute.outputs.released }}
+  tag:
+    description: "próxima tag calculada (vazio se released=false)"
+    value: ${{ steps.compute.outputs.tag }}
+  bump:
+    description: "major | minor | patch (vazio se released=false)"
+    value: ${{ steps.compute.outputs.bump }}
+  last-tag:
+    description: "última tag existente do esquema (vazio se nenhuma)"
+    value: ${{ steps.compute.outputs.last_tag }}
+
+runs:
+  using: composite
+  steps:
+    - id: compute
+      shell: bash
+      env:
+        SCHEME: ${{ inputs.version-scheme }}
+      run: |
+        set -euo pipefail
+
+        case "$SCHEME" in
+          calver4)
+            GLOB='v[0-9]*.[0-9]*.[0-9]*.[0-9]*'
+            SEG_RE='^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'
+            ;;
+          semver)
+            GLOB='v[0-9]*.[0-9]*.[0-9]*'
+            SEG_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
+            ;;
+          *)
+            echo "version-scheme inválido: '$SCHEME' (use calver4 ou semver)" >&2
+            exit 1
+            ;;
+        esac
+
+        LAST_TAG="$(git tag --list "$GLOB" --sort=-version:refname | head -n1 || true)"
+        echo "last_tag=${LAST_TAG}" >> "$GITHUB_OUTPUT"
+        echo "Última tag: ${LAST_TAG:-<nenhuma>}"
+
+        if git tag --points-at HEAD | grep -Eq "$SEG_RE"; then
+          echo "HEAD já possui uma tag $SCHEME. Nada a fazer."
+          echo "released=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        RANGE="HEAD"
+        [ -n "$LAST_TAG" ] && RANGE="${LAST_TAG}..HEAD"
+
+        # Classifica os commits; o maior bump vence (3=major, 2=minor, 1=patch).
+        CUR=0
+        while IFS= read -r -d '' entry; do
+          subject="${entry%%$'\n'*}"
+          body="${entry#*$'\n'}"
+          this=0
+          if printf '%s' "$body" | grep -q 'BREAKING CHANGE:'; then
+            this=3
+          elif printf '%s' "$subject" | grep -Eq '^[a-z]+(\([^)]+\))?!:'; then
+            this=3
+          elif printf '%s' "$subject" | grep -Eq '^feat(\([^)]+\))?:'; then
+            this=2
+          elif printf '%s' "$subject" | grep -Eq '^(fix|refactor|perf|docs|test|build|chore|style|ci|revert)(\([^)]+\))?:'; then
+            this=1
+          fi
+          [ "$this" -gt "$CUR" ] && CUR="$this"
+        done < <(git log "$RANGE" --format='%s%n%b%x00')
+
+        if [ "$CUR" -eq 0 ]; then
+          echo "Nenhum commit convencional desde ${LAST_TAG:-o início}. Sem release."
+          echo "released=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        case "$CUR" in
+          3) BUMP=major ;;
+          2) BUMP=minor ;;
+          1) BUMP=patch ;;
+        esac
+        echo "Bump: $BUMP"
+
+        if [ "$SCHEME" = "calver4" ]; then
+          YY="$(date +%y)"
+          if [ -z "$LAST_TAG" ]; then
+            NEXT="v${YY}.0.0.0"
+          else
+            v="${LAST_TAG#v}"
+            A="${v%%.*}"; v="${v#*.}"
+            B="${v%%.*}"; v="${v#*.}"
+            C="${v%%.*}"; D="${v#*.}"
+            if [ "$YY" -gt "$A" ]; then
+              NEXT="v${YY}.0.0.0"
+            else
+              case "$BUMP" in
+                major) B=$((B + 1)); C=0; D=0 ;;
+                minor) C=$((C + 1)); D=0 ;;
+                patch) D=$((D + 1)) ;;
+              esac
+              NEXT="v${A}.${B}.${C}.${D}"
+            fi
+          fi
+        else
+          if [ -z "$LAST_TAG" ]; then
+            NEXT="v0.1.0"
+          else
+            v="${LAST_TAG#v}"
+            A="${v%%.*}"; v="${v#*.}"
+            B="${v%%.*}"; C="${v#*.}"
+            case "$BUMP" in
+              major) A=$((A + 1)); B=0; C=0 ;;
+              minor) B=$((B + 1)); C=0 ;;
+              patch) C=$((C + 1)) ;;
+            esac
+            NEXT="v${A}.${B}.${C}"
+          fi
+        fi
+
+        echo "Próxima tag: $NEXT"
+        {
+          echo "released=true"
+          echo "tag=${NEXT}"
+          echo "bump=${BUMP}"
+        } >> "$GITHUB_OUTPUT"
+
+        {
+          echo "## Auto Tag"
+          echo "- Esquema: \`$SCHEME\`"
+          echo "- Última tag: \`${LAST_TAG:-<nenhuma>}\`"
+          echo "- Bump: \`$BUMP\`"
+          echo "- Próxima tag: \`$NEXT\`"
+        } >> "$GITHUB_STEP_SUMMARY"

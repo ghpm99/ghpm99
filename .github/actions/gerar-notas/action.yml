@@ -1,0 +1,57 @@
+name: Gerar notas da release
+description: >-
+  Gera um arquivo Markdown com notas agrupadas (Breaking Changes / Features /
+  Fixes / Manutenção) a partir dos Conventional Commits entre last-tag e HEAD.
+  O caller DEVE fazer checkout com fetch-depth: 0 antes de chamar.
+
+inputs:
+  tag:
+    description: "tag da release (vira o cabeçalho das notas)"
+    required: true
+  last-tag:
+    description: "tag anterior; vazio = desde o início do histórico"
+    required: false
+    default: ""
+
+outputs:
+  notes-path:
+    description: "caminho do arquivo Markdown de notas gerado"
+    value: ${{ steps.gen.outputs.notes_path }}
+
+runs:
+  using: composite
+  steps:
+    - id: gen
+      shell: bash
+      env:
+        NEXT_TAG: ${{ inputs.tag }}
+        LAST_TAG: ${{ inputs.last-tag }}
+      run: |
+        set -euo pipefail
+        RANGE="HEAD"
+        [ -n "$LAST_TAG" ] && RANGE="${LAST_TAG}..HEAD"
+        NOTES="$RUNNER_TEMP/notes.md"
+
+        section () {
+          local title="$1" regex="$2" body
+          body="$(git log "$RANGE" --format='%s|%h' \
+            | awk -F'|' -v re="$regex" '$1 ~ re {printf "- %s (%s)\n", $1, $2}')"
+          if [ -n "$body" ]; then
+            printf '### %s\n\n%s\n\n' "$title" "$body" >> "$NOTES"
+          fi
+        }
+
+        {
+          echo "## $NEXT_TAG ($(date +%F))"
+          echo
+        } > "$NOTES"
+        section "Breaking Changes" '^[a-z]+(\([^)]+\))?!:'
+        section "Features"         '^feat(\([^)]+\))?:'
+        section "Fixes"            '^fix(\([^)]+\))?:'
+        section "Manutenção"       '^(refactor|perf|docs|test|build|chore|style|ci|revert)(\([^)]+\))?:'
+
+        if [ "$(wc -l < "$NOTES")" -le 2 ]; then
+          echo "Release $NEXT_TAG" >> "$NOTES"
+        fi
+
+        echo "notes_path=$NOTES" >> "$GITHUB_OUTPUT"

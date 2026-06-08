@@ -1,9 +1,12 @@
 # Biblioteca de CI compartilhada (`ghpm99/ghpm99`)
 
-Workflows reutilizáveis (`workflow_call`) usados por **todos** os projetos. Cada
-projeto referencia daqui com um _caller_ curto; corrigir a lógica é um commit
-**aqui** + mover a tag móvel `@v1` — todos os projetos pegam a versão nova no
-próximo run.
+Workflows reutilizáveis (`workflow_call`) **e composite actions** (blocos de
+step) usados por **todos** os projetos. Cada projeto referencia daqui com um
+_caller_ curto; corrigir a lógica é um commit **aqui** + mover a tag móvel da
+linha de major atual — os projetos daquela linha pegam a versão nova no próximo
+run. Os workflows e as actions versionam juntos sob a **mesma** tag (o
+`auto-tag.yml@v2` consome as actions deste repo por `@v2`), então mova a tag só
+com tudo consistente.
 
 > **Por que aqui:** este é o repo de perfil (`ghpm99/ghpm99`), **público**.
 > Reusable workflows podem morar em qualquer repo. Como é público, callers
@@ -13,14 +16,24 @@ próximo run.
 
 ## Convenção de versão dos workflows
 
-Referencie sempre pela **tag móvel de major** (`@v1`). Avance-a quando publicar
-uma correção compatível:
+Referencie pela **tag móvel de major**. Linhas existentes:
+
+- **`@v2` — atual.** `auto-tag.yml` composável + as composite actions
+  (`calcular-versao` / `criar-tag` / `gerar-notas`). É o que projetos novos e
+  recém-migrados usam.
+- **`@v1` — legado, congelado.** `auto-tag.yml` monolítico (scripts inline, sem
+  composite actions). Mantida intacta pros projetos ainda não migrados; **não
+  recebe mais mudanças**. Migre cada projeto para `@v2` conforme a necessidade —
+  o contrato (inputs/outputs) é o mesmo, então é só trocar o `@v1` por `@v2`.
+
+Avance a tag da linha atual para publicar uma **correção compatível**:
 
 ```bash
-git tag -f v1 && git push -f origin v1
+git tag -f v2 && git push -f origin v2
 ```
 
-Para mudanças incompatíveis nos inputs, crie `v2` e migre os callers aos poucos.
+Para mudança **incompatível de inputs**, crie a próxima major (`v3`) e migre os
+callers aos poucos.
 
 ---
 
@@ -61,7 +74,7 @@ Esquemas (`version-scheme`):
 on: { push: { branches: [develop] }, pull_request: { branches: [develop] } }
 jobs:
   preview:
-    uses: ghpm99/ghpm99/.github/workflows/auto-tag.yml@v1
+    uses: ghpm99/ghpm99/.github/workflows/auto-tag.yml@v2
     with:
       version-scheme: calver4
       dry-run: true
@@ -84,7 +97,7 @@ jobs:
   tag:
     permissions:
       contents: write          # obrigatório: criar tag + release
-    uses: ghpm99/ghpm99/.github/workflows/auto-tag.yml@v1
+    uses: ghpm99/ghpm99/.github/workflows/auto-tag.yml@v2
     with:
       version-scheme: calver4
       create-release: true
@@ -101,12 +114,85 @@ jobs:
   release:
     needs: [build-linux]
     permissions: { contents: write }
-    uses: ghpm99/ghpm99/.github/workflows/auto-tag.yml@v1
+    uses: ghpm99/ghpm99/.github/workflows/auto-tag.yml@v2
     with:
       version-scheme: calver4
       artifact-name: dist
       artifacts: "_artifacts/**"
 ```
+
+> **Limitação:** este reusable calcula a versão **dentro** do job de release, ou
+> seja, **depois** dos builds. Serve quando o build não precisa saber a versão.
+> Se o build precisa embutir a versão (ex.: KuraNAS injeta a tag no manifest dos
+> apps e no `-ldflags` do Go), use as **composite actions** abaixo, que deixam
+> você controlar a ordem `versão → build → tag → release` num run só.
+
+---
+
+## Composite actions (blocos de step) — `.github/actions/*`
+
+O `auto-tag.yml` acima é só a **composição turnkey** destas três actions. Quem
+precisa intercalar o build entre o cálculo da versão e a release chama elas
+direto, num job próprio. Todas rodam no runner/checkout do caller, então exigem
+`actions/checkout@v4` com `fetch-depth: 0` (histórico + tags).
+
+| Action | Faz | Inputs | Outputs |
+|--------|-----|--------|---------|
+| `calcular-versao` | Calcula a próxima versão dos Conventional Commits. **Não cria nada.** | `version-scheme` (`calver4`/`semver`) | `released`, `tag`, `bump`, `last-tag` |
+| `criar-tag` | Cria e empurra a tag anotada no HEAD. | `tag` (obrig.), `message` | — |
+| `gerar-notas` | Gera o arquivo Markdown de notas agrupadas. | `tag` (obrig.), `last-tag` | `notes-path` |
+
+A GitHub Release em si é o `softprops/action-gh-release@v2`, chamado direto pelo
+caller com `body_path: ${{ steps.<id>.outputs.notes-path }}`.
+
+### Caller que precisa da versão no build (ex.: KuraNAS)
+
+```yaml
+on: { push: { branches: [main] } }
+permissions: { contents: write }
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      released: ${{ steps.ver.outputs.released }}
+      tag: ${{ steps.ver.outputs.tag }}
+      last_tag: ${{ steps.ver.outputs.last-tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - id: ver
+        uses: ghpm99/ghpm99/.github/actions/calcular-versao@v2
+        with: { version-scheme: calver4 }
+
+  build:
+    needs: version
+    if: needs.version.outputs.released == 'true'
+    # ... builda usando ${{ needs.version.outputs.tag }} e faz upload-artifact
+
+  release:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/download-artifact@v4   # baixa os zips do build
+      - uses: ghpm99/ghpm99/.github/actions/criar-tag@v2
+        with: { tag: '${{ needs.version.outputs.tag }}' }
+      - id: notes
+        uses: ghpm99/ghpm99/.github/actions/gerar-notas@v2
+        with:
+          tag: '${{ needs.version.outputs.tag }}'
+          last-tag: '${{ needs.version.outputs.last_tag }}'
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: '${{ needs.version.outputs.tag }}'
+          body_path: '${{ steps.notes.outputs.notes-path }}'
+          files: '*.zip'
+        env: { GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}' }
+```
+
+Bônus: a tag só nasce no job `release`, **depois** dos gates e builds passarem —
+nada de tag órfã apontando para um commit que não buildou.
 
 ---
 
@@ -128,7 +214,7 @@ on:
   pull_request:
 jobs:
   quality:
-    uses: ghpm99/ghpm99/.github/workflows/quality-python.yml@v1
+    uses: ghpm99/ghpm99/.github/workflows/quality-python.yml@v2
     with:
       python-version: "3.13"
       settings-module: kawori.settings.test
@@ -149,7 +235,7 @@ yarn/npm/pnpm; cada comando é opcional (vazio = pula). Inputs: `node-version`,
 ```yaml
 jobs:
   quality:
-    uses: ghpm99/ghpm99/.github/workflows/quality-node.yml@v1
+    uses: ghpm99/ghpm99/.github/workflows/quality-node.yml@v2
     with:
       format-command: yarn format:check
       lint-command: yarn lint
@@ -166,13 +252,14 @@ Inputs: `java-version` (default 17), `working-directory`, `gradle-tasks`
 ```yaml
 jobs:
   quality:
-    uses: ghpm99/ghpm99/.github/workflows/quality-android.yml@v1
+    uses: ghpm99/ghpm99/.github/workflows/quality-android.yml@v2
     with:
       gradle-tasks: "test assembleDebug"
 ```
 
 ## Roadmap
 
+- [x] composite actions `calcular-versao` / `criar-tag` / `gerar-notas`
 - [x] `auto-tag.yml` (+ dry-run)
 - [x] `quality-python.yml`
 - [x] `quality-node.yml`
