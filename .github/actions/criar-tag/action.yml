@@ -2,14 +2,22 @@ name: Criar e empurrar a tag
 description: >-
   Cria uma tag anotada no HEAD e faz push para origin. O caller precisa de
   permissions.contents: write e de um checkout com credenciais persistidas
-  (actions/checkout@v4, padrão).
+  (actions/checkout@v4, padrão). Com o input subtree, cria a tag num commit
+  sintético (git commit-tree) cuja árvore é só o subdiretório informado — a tag
+  expõe apenas aquele código, com os arquivos na raiz do checkout — e grava o
+  trailer "Source-Commit:" (na tag e no commit) apontando o HEAD de origem,
+  que o calcular-versao usa como base do próximo range.
 
 inputs:
   tag:
-    description: "nome da tag a criar (ex.: v26.1.0.0)"
+    description: "nome da tag a criar (ex.: v26.1.0.0 ou backend-v26.1.0.0)"
     required: true
   message:
     description: "mensagem da tag anotada (default: 'Release <tag>')"
+    required: false
+    default: ""
+  subtree:
+    description: "subdiretório a expor via commit sintético (ex.: services/backend); vazio = tag no HEAD"
     required: false
     default: ""
 
@@ -20,9 +28,21 @@ runs:
       env:
         TAG: ${{ inputs.tag }}
         MSG: ${{ inputs.message }}
+        SUBTREE: ${{ inputs.subtree }}
       run: |
         set -euo pipefail
         git config user.name "github-actions[bot]"
         git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-        git tag -a "$TAG" -m "${MSG:-Release $TAG}"
+
+        if [ -n "$SUBTREE" ]; then
+          SRC="$(git rev-parse HEAD)"
+          TREE="$(git rev-parse "HEAD:$SUBTREE")"
+          COMMIT="$(git commit-tree "$TREE" \
+            -m "${MSG:-Release $TAG}" \
+            -m "Source-Commit: $SRC")"
+          echo "Commit sintético de '$SUBTREE': $COMMIT (fonte: $SRC)"
+          git tag -a "$TAG" "$COMMIT" -m "${MSG:-Release $TAG}" -m "Source-Commit: $SRC"
+        else
+          git tag -a "$TAG" -m "${MSG:-Release $TAG}"
+        fi
         git push origin "$TAG"

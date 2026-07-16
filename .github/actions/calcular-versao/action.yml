@@ -3,27 +3,41 @@ description: >-
   Calcula a próxima versão (calver4 ou semver) a partir dos Conventional Commits
   desde a última tag. NÃO cria tag nem release — só calcula e exporta outputs.
   O caller DEVE fazer checkout com fetch-depth: 0 (histórico completo + tags)
-  antes de chamar esta action.
+  antes de chamar esta action. Em monorepos, use tag-prefix + path-filter para
+  versionar uma ilha isoladamente (tags sintéticas criadas com o input subtree
+  do criar-tag carregam o trailer "Source-Commit:", usado aqui como base do
+  range em vez da própria tag, que é um commit órfão).
 
 inputs:
   version-scheme:
     description: "calver4 (vAA.GRANDE.PEQUENA.CORREÇÃO) | semver (vMAJOR.MINOR.PATCH)"
     required: false
     default: calver4
+  tag-prefix:
+    description: "prefixo das tags do trilho (ex.: 'backend-' → backend-v26.1.0.0); vazio = sem prefixo"
+    required: false
+    default: ""
+  path-filter:
+    description: "só considera commits que tocam este path (ex.: services/backend); vazio = todos"
+    required: false
+    default: ""
 
 outputs:
   released:
     description: "true se há commit convencional desde a última tag (gera nova versão)"
     value: ${{ steps.compute.outputs.released }}
   tag:
-    description: "próxima tag calculada (vazio se released=false)"
+    description: "próxima tag calculada, já com o prefixo (vazio se released=false)"
     value: ${{ steps.compute.outputs.tag }}
   bump:
     description: "major | minor | patch (vazio se released=false)"
     value: ${{ steps.compute.outputs.bump }}
   last-tag:
-    description: "última tag existente do esquema (vazio se nenhuma)"
+    description: "última tag existente do esquema/prefixo (vazio se nenhuma)"
     value: ${{ steps.compute.outputs.last_tag }}
+  base-ref:
+    description: "base do range de commits: Source-Commit da última tag sintética, ou a própria última tag (vazio se nenhuma)"
+    value: ${{ steps.compute.outputs.base_ref }}
 
 runs:
   using: composite
@@ -32,17 +46,21 @@ runs:
       shell: bash
       env:
         SCHEME: ${{ inputs.version-scheme }}
+        PREFIX: ${{ inputs.tag-prefix }}
+        PATH_FILTER: ${{ inputs.path-filter }}
       run: |
         set -euo pipefail
 
+        PREFIX_RE="$(printf '%s' "$PREFIX" | sed 's/[.[\*^$()+?{|]/\\&/g')"
+
         case "$SCHEME" in
           calver4)
-            GLOB='v[0-9]*.[0-9]*.[0-9]*.[0-9]*'
-            SEG_RE='^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'
+            GLOB="${PREFIX}v[0-9]*.[0-9]*.[0-9]*.[0-9]*"
+            SEG_RE="^${PREFIX_RE}v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$"
             ;;
           semver)
-            GLOB='v[0-9]*.[0-9]*.[0-9]*'
-            SEG_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
+            GLOB="${PREFIX}v[0-9]*.[0-9]*.[0-9]*"
+            SEG_RE="^${PREFIX_RE}v[0-9]+\.[0-9]+\.[0-9]+$"
             ;;
           *)
             echo "version-scheme inválido: '$SCHEME' (use calver4 ou semver)" >&2
@@ -54,14 +72,35 @@ runs:
         echo "last_tag=${LAST_TAG}" >> "$GITHUB_OUTPUT"
         echo "Última tag: ${LAST_TAG:-<nenhuma>}"
 
+        # Base do range: tags sintéticas (criar-tag com subtree) apontam para um
+        # commit órfão fora do histórico da branch, então "tag..HEAD" não
+        # delimita nada — o trailer "Source-Commit:" gravado na tag aponta o
+        # commit real da branch que originou a release.
+        BASE=""
+        if [ -n "$LAST_TAG" ]; then
+          SRC="$(git for-each-ref "refs/tags/$LAST_TAG" --format='%(contents)' \
+            | sed -n 's/^Source-Commit: //p' | head -n1)"
+          BASE="${SRC:-$LAST_TAG}"
+        fi
+        echo "base_ref=${BASE}" >> "$GITHUB_OUTPUT"
+
         if git tag --points-at HEAD | grep -Eq "$SEG_RE"; then
-          echo "HEAD já possui uma tag $SCHEME. Nada a fazer."
+          echo "HEAD já possui uma tag $SCHEME${PREFIX:+ com prefixo '$PREFIX'}. Nada a fazer."
+          echo "released=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        if [ -n "$BASE" ] && [ "$(git rev-parse "${BASE}^{commit}")" = "$(git rev-parse HEAD)" ]; then
+          echo "HEAD é o Source-Commit da última tag ($LAST_TAG). Nada a fazer."
           echo "released=false" >> "$GITHUB_OUTPUT"
           exit 0
         fi
 
         RANGE="HEAD"
-        [ -n "$LAST_TAG" ] && RANGE="${LAST_TAG}..HEAD"
+        [ -n "$BASE" ] && RANGE="${BASE}..HEAD"
+
+        PATHSPEC=()
+        [ -n "$PATH_FILTER" ] && PATHSPEC=(-- "$PATH_FILTER")
 
         # Classifica os commits; o maior bump vence (3=major, 2=minor, 1=patch).
         CUR=0
@@ -79,10 +118,10 @@ runs:
             this=1
           fi
           [ "$this" -gt "$CUR" ] && CUR="$this"
-        done < <(git log "$RANGE" --format='%s%n%b%x00')
+        done < <(git log "$RANGE" --format='%s%n%b%x00' "${PATHSPEC[@]}")
 
         if [ "$CUR" -eq 0 ]; then
-          echo "Nenhum commit convencional desde ${LAST_TAG:-o início}. Sem release."
+          echo "Nenhum commit convencional${PATH_FILTER:+ tocando '$PATH_FILTER'} desde ${LAST_TAG:-o início}. Sem release."
           echo "released=false" >> "$GITHUB_OUTPUT"
           exit 0
         fi
@@ -94,12 +133,14 @@ runs:
         esac
         echo "Bump: $BUMP"
 
+        BARE_LAST="${LAST_TAG#"$PREFIX"}"
+
         if [ "$SCHEME" = "calver4" ]; then
           YY="$(date +%y)"
           if [ -z "$LAST_TAG" ]; then
             NEXT="v${YY}.0.0.0"
           else
-            v="${LAST_TAG#v}"
+            v="${BARE_LAST#v}"
             A="${v%%.*}"; v="${v#*.}"
             B="${v%%.*}"; v="${v#*.}"
             C="${v%%.*}"; D="${v#*.}"
@@ -118,7 +159,7 @@ runs:
           if [ -z "$LAST_TAG" ]; then
             NEXT="v0.1.0"
           else
-            v="${LAST_TAG#v}"
+            v="${BARE_LAST#v}"
             A="${v%%.*}"; v="${v#*.}"
             B="${v%%.*}"; C="${v#*.}"
             case "$BUMP" in
@@ -130,6 +171,8 @@ runs:
           fi
         fi
 
+        NEXT="${PREFIX}${NEXT}"
+
         echo "Próxima tag: $NEXT"
         {
           echo "released=true"
@@ -140,6 +183,8 @@ runs:
         {
           echo "## Auto Tag"
           echo "- Esquema: \`$SCHEME\`"
+          [ -n "$PREFIX" ] && echo "- Prefixo: \`$PREFIX\`"
+          [ -n "$PATH_FILTER" ] && echo "- Path: \`$PATH_FILTER\`"
           echo "- Última tag: \`${LAST_TAG:-<nenhuma>}\`"
           echo "- Bump: \`$BUMP\`"
           echo "- Próxima tag: \`$NEXT\`"

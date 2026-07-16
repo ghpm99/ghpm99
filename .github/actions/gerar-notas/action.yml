@@ -9,7 +9,11 @@ inputs:
     description: "tag da release (vira o cabeçalho das notas)"
     required: true
   last-tag:
-    description: "tag anterior; vazio = desde o início do histórico"
+    description: "base do range: tag anterior ou SHA (ex.: o base-ref do calcular-versao); vazio = desde o início do histórico"
+    required: false
+    default: ""
+  path-filter:
+    description: "só lista commits que tocam este path; vazio = todos"
     required: false
     default: ""
 
@@ -26,15 +30,18 @@ runs:
       env:
         NEXT_TAG: ${{ inputs.tag }}
         LAST_TAG: ${{ inputs.last-tag }}
+        PATH_FILTER: ${{ inputs.path-filter }}
       run: |
         set -euo pipefail
         RANGE="HEAD"
         [ -n "$LAST_TAG" ] && RANGE="${LAST_TAG}..HEAD"
+        PATHSPEC=()
+        [ -n "$PATH_FILTER" ] && PATHSPEC=(-- "$PATH_FILTER")
         NOTES="$RUNNER_TEMP/notes.md"
 
         section () {
           local title="$1" regex="$2" body
-          body="$(git log "$RANGE" --format='%s|%h' \
+          body="$(git log "$RANGE" --format='%s|%h' "${PATHSPEC[@]}" \
             | awk -F'|' -v re="$regex" '$1 ~ re {printf "- %s (%s)\n", $1, $2}')"
           if [ -n "$body" ]; then
             printf '### %s\n\n%s\n\n' "$title" "$body" >> "$NOTES"

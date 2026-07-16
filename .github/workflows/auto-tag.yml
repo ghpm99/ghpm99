@@ -39,6 +39,18 @@ on:
         description: "Nome do artifact (actions/upload-artifact) a baixar para ./_artifacts antes da release"
         type: string
         default: ""
+      tag-prefix:
+        description: "Prefixo das tags do trilho (monorepo, ex.: 'backend-'); vazio = sem prefixo"
+        type: string
+        default: ""
+      path-filter:
+        description: "Só considera commits que tocam este path (monorepo); vazio = todos"
+        type: string
+        default: ""
+      tag-subtree:
+        description: "Cria a tag num commit sintético expondo só este subdiretório (tag sintética); vazio = tag no HEAD"
+        type: string
+        default: ""
     outputs:
       released:
         description: "true se uma nova tag foi criada"
@@ -70,12 +82,15 @@ jobs:
         uses: ghpm99/ghpm99/.github/actions/calcular-versao@v2
         with:
           version-scheme: ${{ inputs.version-scheme }}
+          tag-prefix: ${{ inputs.tag-prefix }}
+          path-filter: ${{ inputs.path-filter }}
 
       - name: Criar e empurrar a tag
         if: steps.compute.outputs.released == 'true' && inputs.dry-run == false
         uses: ghpm99/ghpm99/.github/actions/criar-tag@v2
         with:
           tag: ${{ steps.compute.outputs.tag }}
+          subtree: ${{ inputs.tag-subtree }}
 
       - name: Baixar artifacts da pipeline
         if: steps.compute.outputs.released == 'true' && inputs.dry-run == false && inputs.create-release && inputs.artifact-name != ''
@@ -90,7 +105,8 @@ jobs:
         uses: ghpm99/ghpm99/.github/actions/gerar-notas@v2
         with:
           tag: ${{ steps.compute.outputs.tag }}
-          last-tag: ${{ steps.compute.outputs.last-tag }}
+          last-tag: ${{ steps.compute.outputs.base-ref }}
+          path-filter: ${{ inputs.path-filter }}
 
       - name: Criar GitHub Release
         if: steps.compute.outputs.released == 'true' && inputs.dry-run == false && inputs.create-release
