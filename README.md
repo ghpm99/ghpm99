@@ -49,11 +49,11 @@ public class Guilherme extends Developer{
 ## **GitHub Estatísticas**
 
 <a href="https://github.com/ghpm99">
-  <img align="center" src="https://github-readme-stats.vercel.app/api/top-langs/?username=ghpm99&theme=dracula&hide_langs_below=1" />
+  <img align="center" src="https://readme-stats-khaki-seven.vercel.app/api/top-langs/?username=ghpm99&theme=dracula&hide_langs_below=1" />
 </a>
 
 <a href="https://github.com/ghpm99">
- <img align="center" src="https://github-readme-stats.vercel.app/api?username=ghpm99&show_icons=true&theme=dracula&line_height=27" alt="Guilherme github stats"/>
+ <img align="center" src="https://readme-stats-khaki-seven.vercel.app/api?username=ghpm99&show_icons=true&theme=dracula&line_height=27" alt="Guilherme github stats"/>
 </a>
 
 
