@@ -2,11 +2,10 @@
 
 Workflows reutilizáveis (`workflow_call`) **e composite actions** (blocos de
 step) usados por **todos** os projetos. Cada projeto referencia daqui com um
-_caller_ curto; corrigir a lógica é um commit **aqui** + mover a tag móvel da
-linha de major atual — os projetos daquela linha pegam a versão nova no próximo
-run. Os workflows e as actions versionam juntos sob a **mesma** tag (o
-`auto-tag.yml@v2` consome as actions deste repo por `@v2`), então mova a tag só
-com tudo consistente.
+_caller_ curto, fixado pelo SHA de um commit deste repo. Corrigir a lógica é um
+commit **aqui** e, depois do push, trocar o SHA nos callers. O `auto-tag.yml`
+consome as composite actions deste repo também por SHA, que aponta um commit
+anterior ao dele (o próprio commit não pode se referenciar).
 
 > **Por que aqui:** este é o repo de perfil (`ghpm99/ghpm99`), **público**.
 > Reusable workflows podem morar em qualquer repo. Como é público, callers
@@ -16,24 +15,31 @@ com tudo consistente.
 
 ## Convenção de versão dos workflows
 
-Referencie pela **tag móvel de major**. Linhas existentes:
+Referencie pelo **SHA completo** do commit, nunca pela tag. As tags `v1` e `v2`
+são móveis (`git tag -f`), então quem tem push aqui troca o código que roda em
+todos os callers sem que nenhum deles mude uma linha. Com o SHA, a troca só
+acontece quando o caller aceita o diff:
 
-- **`@v2` — atual.** `auto-tag.yml` composável + as composite actions
-  (`calcular-versao` / `criar-tag` / `gerar-notas`). É o que projetos novos e
-  recém-migrados usam.
-- **`@v1` — legado, congelado.** `auto-tag.yml` monolítico (scripts inline, sem
-  composite actions). Mantida intacta pros projetos ainda não migrados; **não
-  recebe mais mudanças**. Migre cada projeto para `@v2` conforme a necessidade —
-  o contrato (inputs/outputs) é o mesmo, então é só trocar o `@v1` por `@v2`.
-
-Avance a tag da linha atual para publicar uma **correção compatível**:
-
-```bash
-git tag -f v2 && git push -f origin v2
+```yaml
+uses: ghpm99/ghpm99/.github/workflows/quality-python.yml@<sha de 40 caracteres>
 ```
 
-Para mudança **incompatível de inputs**, crie a próxima major (`v3`) e migre os
-callers aos poucos.
+As linhas continuam existindo como marco de contrato:
+
+- **`v2` — atual.** `auto-tag.yml` composável + as composite actions
+  (`calcular-versao` / `criar-tag` / `gerar-notas`).
+- **`v1` — legado, congelado.** `auto-tag.yml` monolítico (scripts inline, sem
+  composite actions). Não recebe mais mudanças.
+
+Mudança **incompatível de inputs** abre a próxima linha (`v3`); os callers
+migram trocando o SHA.
+
+Dentro deste repo vale a mesma regra: actions de terceiros são fixadas por SHA
+(o Dependabot abre o PR de atualização na `develop`), e as ferramentas que os
+workflows instalam (`pip`, `black`, `isort`, `flake8`, `bandit`, `pip-audit`)
+têm a versão fixada no `env` do `quality-python.yml`. Os jobs de qualidade rodam
+com `contents: read` e checkout sem credencial persistida; só o `auto-tag.yml`
+pede `contents: write`, porque empurra a tag.
 
 ---
 
@@ -74,7 +80,7 @@ Esquemas (`version-scheme`):
 on: { push: { branches: [develop] }, pull_request: { branches: [develop] } }
 jobs:
   preview:
-    uses: ghpm99/ghpm99/.github/workflows/auto-tag.yml@v2
+    uses: ghpm99/ghpm99/.github/workflows/auto-tag.yml@<sha>
     with:
       version-scheme: calver4
       dry-run: true
@@ -97,7 +103,7 @@ jobs:
   tag:
     permissions:
       contents: write          # obrigatório: criar tag + release
-    uses: ghpm99/ghpm99/.github/workflows/auto-tag.yml@v2
+    uses: ghpm99/ghpm99/.github/workflows/auto-tag.yml@<sha>
     with:
       version-scheme: calver4
       create-release: true
@@ -110,11 +116,11 @@ chame o reusable num job que `needs:` os builds:
 
 ```yaml
 jobs:
-  build-linux:   { ... , steps: [ ..., uses: actions/upload-artifact@v4 with: { name: dist, path: out/* } ] }
+  build-linux:   { ... , steps: [ ..., uses: actions/upload-artifact@<sha> with: { name: dist, path: out/* } ] }
   release:
     needs: [build-linux]
     permissions: { contents: write }
-    uses: ghpm99/ghpm99/.github/workflows/auto-tag.yml@v2
+    uses: ghpm99/ghpm99/.github/workflows/auto-tag.yml@<sha>
     with:
       version-scheme: calver4
       artifact-name: dist
@@ -158,10 +164,10 @@ jobs:
       tag: ${{ steps.ver.outputs.tag }}
       last_tag: ${{ steps.ver.outputs.last-tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@<sha>
         with: { fetch-depth: 0 }
       - id: ver
-        uses: ghpm99/ghpm99/.github/actions/calcular-versao@v2
+        uses: ghpm99/ghpm99/.github/actions/calcular-versao@<sha>
         with: { version-scheme: calver4 }
 
   build:
@@ -173,17 +179,17 @@ jobs:
     needs: [version, build]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@<sha>
         with: { fetch-depth: 0 }
-      - uses: actions/download-artifact@v4   # baixa os zips do build
-      - uses: ghpm99/ghpm99/.github/actions/criar-tag@v2
+      - uses: actions/download-artifact@<sha>   # baixa os zips do build
+      - uses: ghpm99/ghpm99/.github/actions/criar-tag@<sha>
         with: { tag: '${{ needs.version.outputs.tag }}' }
       - id: notes
-        uses: ghpm99/ghpm99/.github/actions/gerar-notas@v2
+        uses: ghpm99/ghpm99/.github/actions/gerar-notas@<sha>
         with:
           tag: '${{ needs.version.outputs.tag }}'
           last-tag: '${{ needs.version.outputs.last_tag }}'
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@<sha>
         with:
           tag_name: '${{ needs.version.outputs.tag }}'
           body_path: '${{ steps.notes.outputs.notes-path }}'
@@ -214,7 +220,7 @@ on:
   pull_request:
 jobs:
   quality:
-    uses: ghpm99/ghpm99/.github/workflows/quality-python.yml@v2
+    uses: ghpm99/ghpm99/.github/workflows/quality-python.yml@<sha>
     with:
       python-version: "3.13"
       settings-module: kawori.settings.test
@@ -235,7 +241,7 @@ yarn/npm/pnpm; cada comando é opcional (vazio = pula). Inputs: `node-version`,
 ```yaml
 jobs:
   quality:
-    uses: ghpm99/ghpm99/.github/workflows/quality-node.yml@v2
+    uses: ghpm99/ghpm99/.github/workflows/quality-node.yml@<sha>
     with:
       format-command: yarn format:check
       lint-command: yarn lint
@@ -252,7 +258,7 @@ Inputs: `java-version` (default 17), `working-directory`, `gradle-tasks`
 ```yaml
 jobs:
   quality:
-    uses: ghpm99/ghpm99/.github/workflows/quality-android.yml@v2
+    uses: ghpm99/ghpm99/.github/workflows/quality-android.yml@<sha>
     with:
       gradle-tasks: "test assembleDebug"
 ```
