@@ -4,7 +4,6 @@ updates:
     directories:
       - "/"
       - "/.github/actions/*"
-    target-branch: develop
     schedule:
       interval: weekly
     cooldown:

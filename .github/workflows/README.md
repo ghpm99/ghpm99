@@ -35,7 +35,7 @@ Mudança **incompatível de inputs** abre a próxima linha (`v3`); os callers
 migram trocando o SHA.
 
 Dentro deste repo vale a mesma regra: actions de terceiros são fixadas por SHA
-(o Dependabot abre o PR de atualização na `develop`), e as ferramentas que os
+(o Dependabot abre o PR de atualização na `main`), e as ferramentas que os
 workflows instalam (`pip`, `black`, `isort`, `flake8`, `bandit`, `pip-audit`)
 têm a versão fixada no `env` do `quality-python.yml`. Os jobs de qualidade rodam
 com `contents: read` e checkout sem credencial persistida; só o `auto-tag.yml`
