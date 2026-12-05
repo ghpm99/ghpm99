@@ -51,6 +51,10 @@ on:
         description: "Cria a tag num commit sintético expondo só este subdiretório (tag sintética); vazio = tag no HEAD"
         type: string
         default: ""
+      manter-releases:
+        description: "Depois de criar a tag, mantém só as N releases e tags mais recentes do trilho (0 = não apaga nada)"
+        type: number
+        default: 5
     outputs:
       released:
         description: "true se uma nova tag foi criada"
@@ -118,3 +122,10 @@ jobs:
           files: ${{ inputs.artifacts }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Limpar releases e tags antigas
+        if: steps.compute.outputs.released == 'true' && inputs.dry-run == false
+        uses: ghpm99/ghpm99/.github/actions/limpar-releases@59db7cc83e5d0e58b42e982e9347c9d23c0447fd
+        with:
+          manter: ${{ inputs.manter-releases }}
+          tag-prefix: ${{ inputs.tag-prefix }}

@@ -27,7 +27,7 @@ uses: ghpm99/ghpm99/.github/workflows/quality-python.yml@<sha de 40 caracteres>
 As linhas continuam existindo como marco de contrato:
 
 - **`v2` — atual.** `auto-tag.yml` composável + as composite actions
-  (`calcular-versao` / `criar-tag` / `gerar-notas`).
+  (`calcular-versao` / `criar-tag` / `gerar-notas` / `limpar-releases`).
 - **`v1` — legado, congelado.** `auto-tag.yml` monolítico (scripts inline, sem
   composite actions). Não recebe mais mudanças.
 
@@ -69,6 +69,7 @@ Esquemas (`version-scheme`):
 | `dry-run` | `false` | só calcula e mostra a próxima versão no summary; não cria nada |
 | `artifacts` | `""` | glob de arquivos a anexar na release |
 | `artifact-name` | `""` | nome de um `upload-artifact` a baixar para `./_artifacts` antes da release |
+| `manter-releases` | `5` | depois da release, mantém só as N releases e tags mais recentes do trilho (`0` desliga) |
 
 > **`semver` para apps com updater:** se o app compara versão em runtime (ex.: o
 > updater do KuraNAS faz parse da tag), garanta que o parser aceita o formato
@@ -137,7 +138,7 @@ jobs:
 
 ## Composite actions (blocos de step) — `.github/actions/*`
 
-O `auto-tag.yml` acima é só a **composição turnkey** destas três actions. Quem
+O `auto-tag.yml` acima é só a **composição turnkey** destas quatro actions. Quem
 precisa intercalar o build entre o cálculo da versão e a release chama elas
 direto, num job próprio. Todas rodam no runner/checkout do caller, então exigem
 `actions/checkout@v4` com `fetch-depth: 0` (histórico + tags).
@@ -147,6 +148,7 @@ direto, num job próprio. Todas rodam no runner/checkout do caller, então exige
 | `calcular-versao` | Calcula a próxima versão dos Conventional Commits. **Não cria nada.** | `version-scheme` (`calver4`/`semver`) | `released`, `tag`, `bump`, `last-tag` |
 | `criar-tag` | Cria e empurra a tag anotada no HEAD. | `tag` (obrig.), `message` | — |
 | `gerar-notas` | Gera o arquivo Markdown de notas agrupadas. | `tag` (obrig.), `last-tag` | `notes-path` |
+| `limpar-releases` | Mantém só as N releases (por data de criação) e N tags (por data) mais recentes do trilho; preserva a tag de toda release mantida. Chamar **depois** da release. | `manter` (default `5`; `<= 0` desliga), `tag-prefix`, `token` | — |
 
 A GitHub Release em si é o `softprops/action-gh-release@v2`, chamado direto pelo
 caller com `body_path: ${{ steps.<id>.outputs.notes-path }}`.
