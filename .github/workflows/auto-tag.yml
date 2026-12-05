@@ -73,7 +73,7 @@ jobs:
       tag: ${{ steps.compute.outputs.tag }}
     steps:
       - name: Checkout (histórico completo + tags)
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
 
@@ -83,7 +83,7 @@ jobs:
       # a composição turnkey delas. Mantenha o contrato (inputs/outputs) estável.
       - name: Calcular próxima versão
         id: compute
-        uses: ghpm99/ghpm99/.github/actions/calcular-versao@bd29d6e046f21afbfe2005c5ea902c13cd14f62e
+        uses: ghpm99/ghpm99/.github/actions/calcular-versao@dab6a831475c8a28de4edacbec4474f53fb41a4e
         with:
           version-scheme: ${{ inputs.version-scheme }}
           tag-prefix: ${{ inputs.tag-prefix }}
@@ -91,14 +91,14 @@ jobs:
 
       - name: Criar e empurrar a tag
         if: steps.compute.outputs.released == 'true' && inputs.dry-run == false
-        uses: ghpm99/ghpm99/.github/actions/criar-tag@bd29d6e046f21afbfe2005c5ea902c13cd14f62e
+        uses: ghpm99/ghpm99/.github/actions/criar-tag@dab6a831475c8a28de4edacbec4474f53fb41a4e
         with:
           tag: ${{ steps.compute.outputs.tag }}
           subtree: ${{ inputs.tag-subtree }}
 
       - name: Baixar artifacts da pipeline
         if: steps.compute.outputs.released == 'true' && inputs.dry-run == false && inputs.create-release && inputs.artifact-name != ''
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: ${{ inputs.artifact-name }}
           path: ./_artifacts
@@ -106,7 +106,7 @@ jobs:
       - name: Gerar notas da release
         id: notes
         if: steps.compute.outputs.released == 'true' && inputs.dry-run == false && inputs.create-release
-        uses: ghpm99/ghpm99/.github/actions/gerar-notas@bd29d6e046f21afbfe2005c5ea902c13cd14f62e
+        uses: ghpm99/ghpm99/.github/actions/gerar-notas@dab6a831475c8a28de4edacbec4474f53fb41a4e
         with:
           tag: ${{ steps.compute.outputs.tag }}
           last-tag: ${{ steps.compute.outputs.base-ref }}
@@ -114,7 +114,7 @@ jobs:
 
       - name: Criar GitHub Release
         if: steps.compute.outputs.released == 'true' && inputs.dry-run == false && inputs.create-release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3
         with:
           tag_name: ${{ steps.compute.outputs.tag }}
           name: ${{ steps.compute.outputs.tag }}
@@ -125,7 +125,7 @@ jobs:
 
       - name: Limpar releases e tags antigas
         if: steps.compute.outputs.released == 'true' && inputs.dry-run == false
-        uses: ghpm99/ghpm99/.github/actions/limpar-releases@59db7cc83e5d0e58b42e982e9347c9d23c0447fd
+        uses: ghpm99/ghpm99/.github/actions/limpar-releases@dab6a831475c8a28de4edacbec4474f53fb41a4e
         with:
           manter: ${{ inputs.manter-releases }}
           tag-prefix: ${{ inputs.tag-prefix }}
