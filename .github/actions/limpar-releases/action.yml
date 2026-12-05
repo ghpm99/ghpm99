@@ -1,0 +1,58 @@
+name: Limpar releases antigas
+description: >-
+  Mantém só as N GitHub Releases mais recentes (por data de criação) e as N
+  tags mais recentes (por data da tag) do trilho; apaga as demais releases e
+  tags. A tag de toda release mantida é preservada. O caller precisa de
+  permissions.contents: write e de um checkout com credenciais persistidas
+  (actions/checkout, padrão). Com manter <= 0 não apaga nada.
+
+inputs:
+  manter:
+    description: "quantas releases e tags mais recentes manter (<= 0 desliga a limpeza)"
+    required: false
+    default: "5"
+  tag-prefix:
+    description: "prefixo das tags do trilho (monorepo, ex.: 'backend-'); só releases e tags com esse prefixo entram na conta"
+    required: false
+    default: ""
+  token:
+    description: "token com contents: write (default: github.token)"
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        KEEP_COUNT: ${{ inputs.manter }}
+        TAG_PREFIX: ${{ inputs.tag-prefix }}
+        GH_TOKEN: ${{ inputs.token }}
+        REPOSITORY: ${{ github.repository }}
+      run: |
+        set -euo pipefail
+        if [ "$KEEP_COUNT" -le 0 ]; then
+          echo "Limpeza desligada (manter=$KEEP_COUNT)."
+          exit 0
+        fi
+
+        gh api "repos/$REPOSITORY/releases" --paginate \
+          --jq ".[] | select(.tag_name | startswith(\"$TAG_PREFIX\")) | [.created_at, (.id | tostring), .tag_name] | @tsv" \
+          | sort -r > "$RUNNER_TEMP/releases.tsv"
+
+        head -n "$KEEP_COUNT" "$RUNNER_TEMP/releases.tsv" | cut -f3 > "$RUNNER_TEMP/kept-tags.txt"
+        tail -n +"$((KEEP_COUNT + 1))" "$RUNNER_TEMP/releases.tsv" | while IFS=$'\t' read -r _ release_id release_tag; do
+          gh api -X DELETE "repos/$REPOSITORY/releases/$release_id"
+          echo "Release apagada: $release_tag"
+        done
+
+        git fetch --tags --force --quiet origin
+        git for-each-ref --sort=-creatordate --format='%(refname:short)' "refs/tags/${TAG_PREFIX}*" > "$RUNNER_TEMP/tags.txt"
+        head -n "$KEEP_COUNT" "$RUNNER_TEMP/tags.txt" >> "$RUNNER_TEMP/kept-tags.txt"
+        grep -vxF -f "$RUNNER_TEMP/kept-tags.txt" "$RUNNER_TEMP/tags.txt" > "$RUNNER_TEMP/tags-to-delete.txt" || true
+
+        if [ -s "$RUNNER_TEMP/tags-to-delete.txt" ]; then
+          xargs -n 50 git push --quiet origin --delete < "$RUNNER_TEMP/tags-to-delete.txt"
+          echo "Tags apagadas: $(wc -l < "$RUNNER_TEMP/tags-to-delete.txt")"
+        fi
+        echo "Mantidas: $(sort -u "$RUNNER_TEMP/kept-tags.txt" | tr '\n' ' ')"
